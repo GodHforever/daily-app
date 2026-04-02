@@ -64,11 +64,13 @@ import com.memento.app.data.repository.NoteRepositoryImpl
 import com.memento.app.ui.components.NoteCard
 import com.memento.app.ui.components.TimeDisplayMode
 import com.memento.app.util.TimeUtils
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import java.io.File
 import java.util.Calendar
 
@@ -91,9 +93,15 @@ class CalendarViewModel(context: Context) : ViewModel() {
     private val _uiState = MutableStateFlow(CalendarUiState())
     val uiState: StateFlow<CalendarUiState> = _uiState.asStateFlow()
 
+    private var monthLoadJob: Job? = null
+    private var thumbnailLoadJob: Job? = null
+
     init { loadMonth() }
 
     private fun loadMonth() {
+        monthLoadJob?.cancel()
+        thumbnailLoadJob?.cancel()
+
         val state = _uiState.value
         val cal = Calendar.getInstance().apply {
             set(Calendar.YEAR, state.year)
@@ -108,7 +116,7 @@ class CalendarViewModel(context: Context) : ViewModel() {
         cal.add(Calendar.MONTH, 1)
         val monthEnd = cal.timeInMillis
 
-        viewModelScope.launch {
+        monthLoadJob = viewModelScope.launch {
             noteRepo.getNotesByDateRange(monthStart, monthEnd).collect { notes ->
                 val days = notes.map {
                     Calendar.getInstance().apply { timeInMillis = it.note.createdAt }.get(Calendar.DAY_OF_MONTH)
@@ -118,7 +126,7 @@ class CalendarViewModel(context: Context) : ViewModel() {
         }
 
         // 加载每日缩略图
-        viewModelScope.launch {
+        thumbnailLoadJob = viewModelScope.launch {
             try {
                 val attachments = attachmentRepo.getFirstMediaInDateRange(monthStart, monthEnd).first()
                 val thumbMap = mutableMapOf<Int, String>()
@@ -210,6 +218,46 @@ class CalendarViewModel(context: Context) : ViewModel() {
                 }.toSet()
             } catch (_: Exception) {
                 result[month] = emptySet()
+            }
+        }
+        return result
+    }
+
+    // 年视图数据：加载全年每日缩略图
+    suspend fun getYearThumbnails(year: Int): Map<Int, Map<Int, String>> {
+        val result = mutableMapOf<Int, Map<Int, String>>()
+        for (month in 0..11) {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month)
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val start = cal.timeInMillis
+            cal.add(Calendar.MONTH, 1)
+            val end = cal.timeInMillis
+            try {
+                val attachments = attachmentRepo.getFirstMediaInDateRange(start, end).first()
+                val thumbMap = mutableMapOf<Int, String>()
+                for (att in attachments) {
+                    val note = noteRepo.getById(att.noteId)
+                    if (note != null) {
+                        val day = Calendar.getInstance().apply { timeInMillis = note.createdAt }.get(Calendar.DAY_OF_MONTH)
+                        if (day !in thumbMap) {
+                            thumbMap[day] = att.filePath
+                        }
+                    }
+                }
+                result[month] = thumbMap
+                if (thumbMap.isNotEmpty()) {
+                    Timber.d("YearThumbnails: month=$month thumbs=${thumbMap.size}")
+                }
+            } catch (e: Exception) {
+                Timber.e(e, "YearThumbnails: failed month=$month")
+                result[month] = emptyMap()
             }
         }
         return result
@@ -324,6 +372,21 @@ private fun MonthView(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 8.dp)
+            .pointerInput(state.year, state.month) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (dragAmount < -100f) {
+                            viewModel.navigateMonth(1)
+                        } else if (dragAmount > 100f) {
+                            viewModel.navigateMonth(-1)
+                        }
+                        dragAmount = 0f
+                    },
+                    onHorizontalDrag = { _, delta ->
+                        dragAmount += delta
+                    }
+                )
+            }
     ) {
         // 星期标题行
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -357,21 +420,6 @@ private fun MonthView(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(state.year, state.month) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (dragAmount < -100f) {
-                                viewModel.navigateMonth(1)
-                            } else if (dragAmount > 100f) {
-                                viewModel.navigateMonth(-1)
-                            }
-                            dragAmount = 0f
-                        },
-                        onHorizontalDrag = { _, delta ->
-                            dragAmount += delta
-                        }
-                    )
-                }
         ) {
             Column {
                 for (row in 0 until rows) {
@@ -504,11 +552,13 @@ private fun YearView(
     modifier: Modifier = Modifier
 ) {
     var yearNoteDays by remember { mutableStateOf<Map<Int, Set<Int>>>(emptyMap()) }
+    var yearThumbnails by remember { mutableStateOf<Map<Int, Map<Int, String>>>(emptyMap()) }
     var displayYear by remember { mutableIntStateOf(year) }
     val weekHeaders = listOf("一", "二", "三", "四", "五", "六", "日")
 
     androidx.compose.runtime.LaunchedEffect(displayYear) {
         yearNoteDays = viewModel.getYearNoteDays(displayYear)
+        yearThumbnails = viewModel.getYearThumbnails(displayYear)
     }
 
     Column(
@@ -549,6 +599,7 @@ private fun YearView(
                 for (colIndex in 0 until 2) {
                     val month = rowIndex * 2 + colIndex
                     val noteDays = yearNoteDays[month] ?: emptySet()
+                    val monthThumbnails = yearThumbnails[month] ?: emptyMap()
 
                     Column(
                         modifier = Modifier
@@ -597,6 +648,7 @@ private fun YearView(
                                     val day = cellIndex - firstDow + 1
                                     if (day in 1..daysInMonth) {
                                         val hasNotes = day in noteDays
+                                        val thumbnailPath = monthThumbnails[day]
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
@@ -609,8 +661,9 @@ private fun YearView(
                                                     )
                                                     else Modifier
                                                 )
+                                                .clip(RoundedCornerShape(2.dp))
                                                 .then(
-                                                    if (hasNotes) Modifier.background(
+                                                    if (thumbnailPath == null && hasNotes) Modifier.background(
                                                         MaterialTheme.colorScheme.primaryContainer,
                                                         RoundedCornerShape(2.dp)
                                                     )
@@ -619,11 +672,32 @@ private fun YearView(
                                                 .clickable { onDayClick(displayYear, month, day) },
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = "$day",
-                                                fontSize = 8.sp,
-                                                textAlign = TextAlign.Center
-                                            )
+                                            if (thumbnailPath != null) {
+                                                AsyncImage(
+                                                    model = File(thumbnailPath),
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Text(
+                                                    text = "$day",
+                                                    fontSize = 6.sp,
+                                                    color = Color.White,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomEnd)
+                                                        .background(
+                                                            Color.Black.copy(alpha = 0.5f),
+                                                            RoundedCornerShape(1.dp)
+                                                        )
+                                                        .padding(horizontal = 1.dp)
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "$day",
+                                                    fontSize = 8.sp,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
                                         }
                                     } else {
                                         // 空白占位

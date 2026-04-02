@@ -52,9 +52,13 @@ class TagNotesViewModel(context: Context, tagId: Long) : ViewModel() {
     init {
         viewModelScope.launch {
             try {
-                val noteIds = tagRepo.getNoteIdsByTag(tagId)
+                val allTagIds = listOf(tagId) + tagRepo.getAllDescendantTagIds(tagId)
+                timber.log.Timber.d("TagNotes: tagId=$tagId, allTagIds=$allTagIds")
+                val noteIds = tagRepo.getNoteIdsByTags(allTagIds)
+                timber.log.Timber.d("TagNotes: noteIds=$noteIds")
                 if (noteIds.isNotEmpty()) {
                     _notes.value = noteRepo.getNotesByIds(noteIds)
+                    timber.log.Timber.d("TagNotes: loaded ${_notes.value.size} notes")
                 }
             } catch (e: Exception) {
                 timber.log.Timber.e(e, "Failed to load notes for tag $tagId")

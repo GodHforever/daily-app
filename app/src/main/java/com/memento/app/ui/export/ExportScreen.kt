@@ -13,17 +13,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -41,7 +48,10 @@ import com.memento.app.data.local.MementoDatabase
 import com.memento.app.data.local.entity.Attachment
 import com.memento.app.data.local.entity.NoteWithDetails
 import com.memento.app.data.repository.NoteRepositoryImpl
+import com.memento.app.BuildConfig
 import com.memento.app.util.CrashLogExporter
+import com.memento.app.util.DebugLogExporter
+import com.memento.app.util.BackupManager
 import com.memento.app.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,12 +83,45 @@ data class ExportUiState(
     val result: String = ""
 )
 
+data class BackupUiState(
+    val isBackingUp: Boolean = false,
+    val progress: Float = 0f,
+    val progressText: String = "",
+    val isComplete: Boolean = false,
+    val result: String = "",
+    val isError: Boolean = false
+)
+
+data class RestoreUiState(
+    val isRestoring: Boolean = false,
+    val progressText: String = "",
+    val isComplete: Boolean = false,
+    val result: String = "",
+    val isError: Boolean = false,
+    val needsRestart: Boolean = false,
+    val showConfirmDialog: Boolean = false,
+    val pendingUri: Uri? = null
+)
+
 class ExportViewModel(private val context: Context) : ViewModel() {
     private val db = MementoDatabase.getInstance(context)
     private val noteRepo = NoteRepositoryImpl(db.noteDao())
 
     private val _uiState = MutableStateFlow(ExportUiState())
     val uiState: StateFlow<ExportUiState> = _uiState.asStateFlow()
+
+    private val _backupState = MutableStateFlow(BackupUiState())
+    val backupState: StateFlow<BackupUiState> = _backupState.asStateFlow()
+
+    private val _restoreState = MutableStateFlow(RestoreUiState())
+    val restoreState: StateFlow<RestoreUiState> = _restoreState.asStateFlow()
+
+    var includeAttachments: Boolean = true
+        private set
+
+    fun setIncludeAttachments(include: Boolean) {
+        includeAttachments = include
+    }
 
     fun setMode(mode: ExportMode) {
         _uiState.value = _uiState.value.copy(mode = mode)
@@ -180,6 +223,85 @@ class ExportViewModel(private val context: Context) : ViewModel() {
         }
     }
 
+    fun startBackup(outputUri: Uri) {
+        _backupState.value = BackupUiState(isBackingUp = true, progressText = "准备备份...")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                BackupManager.exportBackup(
+                    context = context,
+                    outputUri = outputUri,
+                    includeAttachments = includeAttachments
+                ) { progress, text ->
+                    _backupState.value = _backupState.value.copy(
+                        progress = progress,
+                        progressText = text
+                    )
+                }
+            }
+            if (result.success) {
+                _backupState.value = BackupUiState(
+                    isComplete = true,
+                    result = "备份完成! 大小: ${BackupManager.formatFileSize(result.fileSize)}"
+                )
+            } else {
+                _backupState.value = BackupUiState(
+                    isComplete = true,
+                    result = result.errorMessage ?: "备份失败",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun onRestoreFileSelected(uri: Uri) {
+        viewModelScope.launch {
+            val isValid = withContext(Dispatchers.IO) {
+                BackupManager.validateBackup(context, uri)
+            }
+            if (isValid) {
+                _restoreState.value = RestoreUiState(
+                    showConfirmDialog = true,
+                    pendingUri = uri
+                )
+            } else {
+                _restoreState.value = RestoreUiState(
+                    isComplete = true,
+                    result = "备份文件无效：未找到数据库文件",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun confirmRestore() {
+        val uri = _restoreState.value.pendingUri ?: return
+        _restoreState.value = RestoreUiState(isRestoring = true, progressText = "准备恢复...")
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                BackupManager.importBackup(context, uri) { _, text ->
+                    _restoreState.value = _restoreState.value.copy(progressText = text)
+                }
+            }
+            if (result.success) {
+                _restoreState.value = RestoreUiState(
+                    isComplete = true,
+                    result = "恢复完成！请重启应用以加载新数据",
+                    needsRestart = true
+                )
+            } else {
+                _restoreState.value = RestoreUiState(
+                    isComplete = true,
+                    result = result.errorMessage ?: "恢复失败",
+                    isError = true
+                )
+            }
+        }
+    }
+
+    fun cancelRestore() {
+        _restoreState.value = RestoreUiState()
+    }
+
     private fun generateFileName(nwd: NoteWithDetails): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.getDefault())
         val dateStr = sdf.format(Date(nwd.note.createdAt))
@@ -258,11 +380,25 @@ fun ExportScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val viewModel: ExportViewModel = viewModel(factory = ExportViewModel.Factory(context.applicationContext))
     val state by viewModel.uiState.collectAsState()
+    val backupState by viewModel.backupState.collectAsState()
+    val restoreState by viewModel.restoreState.collectAsState()
 
     val dirPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         uri?.let { viewModel.setOutputUri(it) }
+    }
+
+    val backupFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        uri?.let { viewModel.startBackup(it) }
+    }
+
+    val restoreFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.onRestoreFileSelected(it) }
     }
 
     Scaffold(
@@ -278,7 +414,11 @@ fun ExportScreen(onBack: () -> Unit) {
         }
     ) { innerPadding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(innerPadding).padding(16.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState())
         ) {
             Text("导出格式", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
@@ -343,6 +483,143 @@ fun ExportScreen(onBack: () -> Unit) {
                 )
             }
 
+            // ===== 数据备份 =====
+            Spacer(Modifier.height(32.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            Text("数据备份", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "将数据库和附件打包为 .memento 备份文件",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("包含媒体附件（推荐）")
+                Switch(
+                    checked = viewModel.includeAttachments,
+                    onCheckedChange = { viewModel.setIncludeAttachments(it) }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Button(
+                onClick = {
+                    val sdf = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault())
+                    val defaultName = "Memento_Backup_${sdf.format(Date())}.memento"
+                    backupFilePicker.launch(defaultName)
+                },
+                enabled = !backupState.isBackingUp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (backupState.isBackingUp) "备份中..." else "备份数据")
+            }
+
+            if (backupState.isBackingUp) {
+                Spacer(Modifier.height(12.dp))
+                LinearProgressIndicator(
+                    progress = { backupState.progress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    backupState.progressText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            if (backupState.isComplete) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    backupState.result,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (backupState.isError)
+                        MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // ===== 数据恢复 =====
+            Spacer(Modifier.height(32.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(16.dp))
+            Text("数据恢复", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "从 .memento 备份文件恢复数据库和附件",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Button(
+                onClick = {
+                    restoreFilePicker.launch(arrayOf("application/octet-stream", "application/zip", "*/*"))
+                },
+                enabled = !restoreState.isRestoring,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (restoreState.isRestoring) "恢复中..." else "恢复数据")
+            }
+
+            if (restoreState.isRestoring) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    restoreState.progressText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            if (restoreState.isComplete) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    restoreState.result,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (restoreState.isError)
+                        MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary
+                )
+                if (restoreState.needsRestart) {
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = { restartApp(context) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.tertiary
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("立即重启")
+                    }
+                }
+            }
+
+            // Confirm restore dialog
+            if (restoreState.showConfirmDialog) {
+                AlertDialog(
+                    onDismissRequest = { viewModel.cancelRestore() },
+                    title = { Text("覆盖确认") },
+                    text = { Text("导入将覆盖当前所有数据，此操作不可撤销。确定继续？") },
+                    confirmButton = {
+                        TextButton(onClick = { viewModel.confirmRestore() }) {
+                            Text("确认导入")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { viewModel.cancelRestore() }) {
+                            Text("取消")
+                        }
+                    }
+                )
+            }
+
             // ===== 崩溃日志导出 =====
             Spacer(Modifier.height(32.dp))
             Text("调试工具", style = MaterialTheme.typography.titleMedium)
@@ -364,6 +641,39 @@ fun ExportScreen(onBack: () -> Unit) {
                     else "暂无崩溃日志"
                 )
             }
+
+            Spacer(Modifier.height(8.dp))
+
+            val debugLogCount = DebugLogExporter.getLogCount(context)
+            Button(
+                onClick = {
+                    val intent = DebugLogExporter.buildShareIntent(context)
+                    if (intent != null) {
+                        context.startActivity(Intent.createChooser(intent, "分享调试日志"))
+                    }
+                },
+                enabled = debugLogCount > 0,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (debugLogCount > 0) "导出调试日志 ($debugLogCount)"
+                    else "暂无调试日志"
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
+}
+
+private fun restartApp(context: Context) {
+    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+    intent?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+    context.startActivity(intent)
+    Runtime.getRuntime().exit(0)
 }

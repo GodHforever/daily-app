@@ -40,4 +40,20 @@ class TagRepositoryImpl(
     override fun getTagsForNote(noteId: Long): Flow<List<Tag>> = tagDao.getTagsForNote(noteId)
 
     override suspend fun getNoteIdsByTag(tagId: Long): List<Long> = tagDao.getNoteIdsByTag(tagId)
+
+    override suspend fun getChildTagIds(parentId: Long): List<Long> = tagDao.getChildTagIds(parentId)
+
+    override suspend fun getNoteIdsByTags(tagIds: List<Long>): List<Long> = tagDao.getNoteIdsByTags(tagIds)
+
+    override suspend fun getNoteCountByTags(tagIds: List<Long>): Int = tagDao.getNoteCountByTags(tagIds)
+
+    override suspend fun getAllDescendantTagIds(tagId: Long): List<Long> {
+        val result = mutableListOf<Long>()
+        val childIds = tagDao.getChildTagIds(tagId)
+        for (childId in childIds) {
+            result.add(childId)
+            result.addAll(getAllDescendantTagIds(childId))
+        }
+        return result
+    }
 }

@@ -50,5 +50,19 @@ abstract class MementoDatabase : RoomDatabase() {
                 instance
             }
         }
+
+        fun closeDatabase() {
+            synchronized(this) {
+                INSTANCE?.apply {
+                    if (isOpen) {
+                        try {
+                            openHelper.writableDatabase.query("PRAGMA wal_checkpoint(FULL)").close()
+                        } catch (_: Exception) {}
+                        close()
+                    }
+                }
+                INSTANCE = null
+            }
+        }
     }
 }

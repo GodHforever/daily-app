@@ -7,6 +7,7 @@ import coil.ImageLoader
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
+import com.memento.app.util.DebugLogTree
 import timber.log.Timber
 import java.io.File
 import java.io.PrintWriter
@@ -20,6 +21,7 @@ class MementoApplication : Application() {
         super.onCreate()
         if (BuildConfig.DEBUG) {
             Timber.plant(Timber.DebugTree())
+            Timber.plant(DebugLogTree(File(filesDir, "debug_logs")))
         }
         Timber.d("Memento 应用启动")
 

@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import timber.log.Timber
 import java.io.File
 
 data class MediaItem(
@@ -73,13 +74,15 @@ class AllMediaViewModel(context: Context) : ViewModel() {
     private fun loadMedia() {
         viewModelScope.launch {
             noteRepo.getAllNotesWithDetails().collect { notes ->
-                _groups.value = notes
-                    .filter { it.attachments.isNotEmpty() }
+                val filtered = notes.filter { it.attachments.isNotEmpty() }
+                Timber.d("AllMedia: ${filtered.size} notes with attachments, ${notes.size} total")
+                _groups.value = filtered
                     .groupBy { TimeUtils.formatShortDate(it.note.createdAt) }
                     .map { (dateLabel, notesOnDate) ->
+                        val sortedNotes = notesOnDate.sortedByDescending { it.note.createdAt }
                         DateMediaGroup(
                             dateLabel = dateLabel,
-                            items = notesOnDate.flatMap { nwd ->
+                            items = sortedNotes.flatMap { nwd ->
                                 nwd.attachments.sortedBy { it.sortOrder }.mapIndexed { index, attachment ->
                                     MediaItem(
                                         noteId = nwd.note.id,
@@ -88,9 +91,10 @@ class AllMediaViewModel(context: Context) : ViewModel() {
                                     )
                                 }
                             }
-                        )
+                        ) to sortedNotes.first().note.createdAt
                     }
-                    .sortedByDescending { it.items.firstOrNull()?.attachment?.id ?: 0L }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
             }
         }
     }

@@ -74,4 +74,16 @@ interface TagDao {
     // 删除子标签的所有笔记关联
     @Query("DELETE FROM note_tag_cross_ref WHERE tagId IN (SELECT id FROM tags WHERE parentId = :parentId)")
     suspend fun deleteChildTagCrossRefs(parentId: Long)
+
+    // 获取直接子标签ID列表
+    @Query("SELECT id FROM tags WHERE parentId = :parentId")
+    suspend fun getChildTagIds(parentId: Long): List<Long>
+
+    // 批量查询多个标签关联的笔记ID（去重）
+    @Query("SELECT DISTINCT noteId FROM note_tag_cross_ref WHERE tagId IN (:tagIds)")
+    suspend fun getNoteIdsByTags(tagIds: List<Long>): List<Long>
+
+    // 批量统计多个标签关联的笔记数（去重）
+    @Query("SELECT COUNT(DISTINCT noteId) FROM note_tag_cross_ref WHERE tagId IN (:tagIds)")
+    suspend fun getNoteCountByTags(tagIds: List<Long>): Int
 }

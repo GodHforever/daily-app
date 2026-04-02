@@ -21,4 +21,8 @@ interface TagRepository {
     suspend fun deleteAllTagsForNote(noteId: Long)
     fun getTagsForNote(noteId: Long): Flow<List<Tag>>
     suspend fun getNoteIdsByTag(tagId: Long): List<Long>
+    suspend fun getChildTagIds(parentId: Long): List<Long>
+    suspend fun getNoteIdsByTags(tagIds: List<Long>): List<Long>
+    suspend fun getNoteCountByTags(tagIds: List<Long>): Int
+    suspend fun getAllDescendantTagIds(tagId: Long): List<Long>
 }
