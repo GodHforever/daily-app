@@ -56,6 +56,11 @@ sealed class Screen(
         fun createRoute(tagId: Long, tagName: String) = "tag_notes/$tagId/${URLEncoder.encode(tagName, "UTF-8")}"
     }
 
+    // 全部媒体预览页（跨笔记浏览）
+    data object AllMediaPreview : Screen("all_media_preview/{globalIndex}", "全部媒体预览") {
+        fun createRoute(globalIndex: Int) = "all_media_preview/$globalIndex"
+    }
+
     companion object {
         // 底部导航项列表
         val bottomNavItems = listOf(Today, Calendar, Random, Tags, All)

@@ -46,7 +46,7 @@ class NoteDetailViewModel(
             if (noteWithDetails != null) {
                 _uiState.value = _uiState.value.copy(
                     note = noteWithDetails.note,
-                    attachments = noteWithDetails.attachments,
+                    attachments = noteWithDetails.attachments.sortedBy { it.sortOrder },
                     tags = noteWithDetails.tags,
                     isLoading = false
                 )

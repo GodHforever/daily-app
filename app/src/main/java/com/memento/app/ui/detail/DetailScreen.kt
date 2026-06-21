@@ -47,7 +47,8 @@ fun DetailScreen(
     noteId: Long,
     onBack: () -> Unit,
     onEdit: (Long) -> Unit,
-    onMediaPreview: (Long, Int) -> Unit = { _, _ -> }
+    onMediaPreview: (Long, Int) -> Unit = { _, _ -> },
+    onTagClick: (Long, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val viewModel: NoteDetailViewModel = viewModel(
@@ -146,7 +147,10 @@ fun DetailScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         state.tags.forEach { tag ->
-                            TagChip(text = tag.fullPath.ifEmpty { tag.name })
+                            TagChip(
+                                text = tag.fullPath.ifEmpty { tag.name },
+                                onClick = { onTagClick(tag.id, tag.fullPath.ifEmpty { tag.name }) }
+                            )
                         }
                     }
                 }

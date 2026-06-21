@@ -8,21 +8,34 @@ import android.provider.MediaStore
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.annotation.OptIn as AndroidOptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -59,113 +72,160 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 
-/**
- * 全屏媒体预览组件，支持左右滑动切换、手势缩放、保存到相册
- */
+data class MediaPreviewItem(
+    val attachment: Attachment,
+    val noteContent: String = "",
+    val noteDate: String = ""
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MediaPreviewScreen(
     attachments: List<Attachment>,
     initialIndex: Int,
+    onDismiss: () -> Unit,
+    noteContent: String? = null,
+    noteDate: String? = null
+) {
+    val items = attachments.map { MediaPreviewItem(it, noteContent ?: "", noteDate ?: "") }
+    FullMediaPreviewScreen(
+        items = items,
+        initialIndex = initialIndex,
+        onDismiss = onDismiss
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun FullMediaPreviewScreen(
+    items: List<MediaPreviewItem>,
+    initialIndex: Int,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val pagerState = rememberPagerState(
-        initialPage = initialIndex.coerceIn(0, (attachments.size - 1).coerceAtLeast(0)),
-        pageCount = { attachments.size }
+        initialPage = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
+        pageCount = { items.size }
     )
+    var barsVisible by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Track ExoPlayer instances for pause-on-page-change
         val exoPlayers = remember { mutableMapOf<Int, ExoPlayer>() }
 
         LaunchedEffect(pagerState.currentPage) {
             exoPlayers.forEach { (page, player) ->
-                if (page != pagerState.currentPage) {
-                    player.pause()
-                } else {
-                    player.play()
-                }
+                if (page != pagerState.currentPage) player.pause() else player.play()
             }
         }
 
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val attachment = attachments[page]
-            if (attachment.mediaType == MediaType.VIDEO) {
-                VideoPlayer(
-                    attachment = attachment,
-                    onDismiss = onDismiss,
-                    onPlayerCreated = { player -> exoPlayers[page] = player },
-                    onPlayerDisposed = { exoPlayers.remove(page) }
-                )
-            } else {
-                ZoomableImage(attachment = attachment, onDismiss = onDismiss)
-            }
-        }
-
-        TopAppBar(
-            title = {
-                Text(
-                    "${pagerState.currentPage + 1} / ${attachments.size}",
-                    color = Color.White
-                )
-            },
-            navigationIcon = {
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
-                }
-            },
-            actions = {
-                val currentAttachment = attachments[pagerState.currentPage]
-                if (currentAttachment.mediaType == MediaType.IMAGE || currentAttachment.mediaType == MediaType.GIF || currentAttachment.mediaType == MediaType.VIDEO) {
-                    IconButton(onClick = {
-                        saveToGallery(context, currentAttachment)
-                    }) {
-                        Icon(Icons.Default.SaveAlt, "保存到相册", tint = Color.White)
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1f)) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val item = items[page]
+                    if (item.attachment.mediaType == MediaType.VIDEO) {
+                        VideoPlayer(
+                            attachment = item.attachment,
+                            onPlayerCreated = { player -> exoPlayers[page] = player },
+                            onPlayerDisposed = { exoPlayers.remove(page) }
+                        )
+                    } else {
+                        ZoomableImage(
+                            attachment = item.attachment,
+                            onTap = { barsVisible = !barsVisible }
+                        )
                     }
                 }
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = Color.Black.copy(alpha = 0.5f)
-            )
-        )
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = barsVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter)
+                ) {
+                    TopAppBar(
+                        title = {
+                            val currentItem = items[pagerState.currentPage]
+                            val titleText = buildString {
+                                append("${pagerState.currentPage + 1} / ${items.size}")
+                                if (currentItem.noteDate.isNotBlank()) {
+                                    append("  ${currentItem.noteDate}")
+                                }
+                            }
+                            Text(titleText, color = Color.White)
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
+                            }
+                        },
+                        actions = {
+                            val currentAttachment = items[pagerState.currentPage].attachment
+                            IconButton(onClick = { saveToGallery(context, currentAttachment) }) {
+                                Icon(Icons.Default.SaveAlt, "保存到相册", tint = Color.White)
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Black.copy(alpha = 0.6f)
+                        )
+                    )
+                }
+            }
+
+            val currentItem = items[pagerState.currentPage]
+            if (currentItem.noteContent.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = currentItem.noteContent,
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            } else if (items.any { it.noteContent.isNotBlank() }) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .background(Color.Black.copy(alpha = 0.7f))
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "无文字内容",
+                        color = Color.White.copy(alpha = 0.5f),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun ZoomableImage(attachment: Attachment, onDismiss: () -> Unit) {
+private fun ZoomableImage(attachment: Attachment, onTap: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-
-    val transformableState = rememberTransformableState { zoomChange, panChange, _ ->
-        scale = (scale * zoomChange).coerceIn(1f, 5f)
-        if (scale > 1f) {
-            offset += panChange
-        } else {
-            offset = Offset.Zero
-        }
-    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(
-                if (scale > 1f) Modifier.transformable(state = transformableState) else Modifier
-            )
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = {
-                        if (scale <= 1.01f) {
-                            onDismiss()
-                        }
-                    },
+                    onTap = { onTap() },
                     onDoubleTap = {
                         if (scale > 1f) {
                             scale = 1f
@@ -175,6 +235,27 @@ private fun ZoomableImage(attachment: Attachment, onDismiss: () -> Unit) {
                         }
                     }
                 )
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        if (event.changes.size >= 2) {
+                            scale = (scale * zoomChange).coerceIn(1f, 5f)
+                            if (scale > 1f) offset += panChange
+                            event.changes.forEach { it.consume() }
+                        } else if (scale > 1.01f) {
+                            offset += panChange
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (scale <= 1f) offset = Offset.Zero
+                }
             },
         contentAlignment = Alignment.Center
     ) {
@@ -198,7 +279,6 @@ private fun ZoomableImage(attachment: Attachment, onDismiss: () -> Unit) {
 @Composable
 private fun VideoPlayer(
     attachment: Attachment,
-    onDismiss: () -> Unit,
     onPlayerCreated: (ExoPlayer) -> Unit = {},
     onPlayerDisposed: () -> Unit = {}
 ) {
@@ -212,9 +292,7 @@ private fun VideoPlayer(
         }
     }
 
-    LaunchedEffect(exoPlayer) {
-        onPlayerCreated(exoPlayer)
-    }
+    LaunchedEffect(exoPlayer) { onPlayerCreated(exoPlayer) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -268,17 +346,11 @@ private fun saveToGallery(context: Context, attachment: Attachment) {
                 if (isVideo) {
                     put(MediaStore.Video.Media.DISPLAY_NAME, file.name)
                     put(MediaStore.Video.Media.MIME_TYPE, mimeType)
-                    put(
-                        MediaStore.Video.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_MOVIES + "/Memento"
-                    )
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Memento")
                 } else {
                     put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
                     put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-                    put(
-                        MediaStore.Images.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_PICTURES + "/Memento"
-                    )
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Memento")
                 }
             }
 
@@ -288,11 +360,7 @@ private fun saveToGallery(context: Context, attachment: Attachment) {
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             }
 
-            val uri = context.contentResolver.insert(
-                contentUri,
-                contentValues
-            )
-
+            val uri = context.contentResolver.insert(contentUri, contentValues)
             if (uri != null) {
                 context.contentResolver.openOutputStream(uri)?.use { outputStream ->
                     FileInputStream(file).use { inputStream ->

@@ -54,7 +54,9 @@ import java.io.File
 data class MediaItem(
     val noteId: Long,
     val indexInNote: Int,
-    val attachment: Attachment
+    val attachment: Attachment,
+    val noteContent: String = "",
+    val noteDate: String = ""
 )
 
 data class DateMediaGroup(
@@ -69,6 +71,9 @@ class AllMediaViewModel(context: Context) : ViewModel() {
     private val _groups = MutableStateFlow<List<DateMediaGroup>>(emptyList())
     val groups: StateFlow<List<DateMediaGroup>> = _groups.asStateFlow()
 
+    private val _allMediaItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val allMediaItems: StateFlow<List<MediaItem>> = _allMediaItems.asStateFlow()
+
     init { loadMedia() }
 
     private fun loadMedia() {
@@ -76,7 +81,8 @@ class AllMediaViewModel(context: Context) : ViewModel() {
             noteRepo.getAllNotesWithDetails().collect { notes ->
                 val filtered = notes.filter { it.attachments.isNotEmpty() }
                 Timber.d("AllMedia: ${filtered.size} notes with attachments, ${notes.size} total")
-                _groups.value = filtered
+
+                val groupsWithTime = filtered
                     .groupBy { TimeUtils.formatShortDate(it.note.createdAt) }
                     .map { (dateLabel, notesOnDate) ->
                         val sortedNotes = notesOnDate.sortedByDescending { it.note.createdAt }
@@ -87,14 +93,18 @@ class AllMediaViewModel(context: Context) : ViewModel() {
                                     MediaItem(
                                         noteId = nwd.note.id,
                                         indexInNote = index,
-                                        attachment = attachment
+                                        attachment = attachment,
+                                        noteContent = nwd.note.content,
+                                        noteDate = TimeUtils.formatShortDate(nwd.note.createdAt)
                                     )
                                 }
                             }
                         ) to sortedNotes.first().note.createdAt
                     }
                     .sortedByDescending { it.second }
-                    .map { it.first }
+
+                _groups.value = groupsWithTime.map { it.first }
+                _allMediaItems.value = groupsWithTime.flatMap { it.first.items }
             }
         }
     }
@@ -109,11 +119,13 @@ class AllMediaViewModel(context: Context) : ViewModel() {
 @Composable
 fun AllScreen(
     onNoteClick: (Long) -> Unit,
-    onMediaPreviewClick: (Long, Int) -> Unit = { _, _ -> }
+    onMediaPreviewClick: (Long, Int) -> Unit = { _, _ -> },
+    onAllMediaPreviewClick: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
     val viewModel: AllMediaViewModel = viewModel(factory = AllMediaViewModel.Factory(context.applicationContext))
     val groups by viewModel.groups.collectAsState()
+    val allMediaItems by viewModel.allMediaItems.collectAsState()
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("全部") }) }
@@ -127,32 +139,30 @@ fun AllScreen(
                 Text("暂无媒体", style = MaterialTheme.typography.bodyLarge)
             }
         } else {
-            // 按日期分组，同一天的所有笔记媒体合并显示
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(innerPadding).padding(horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(groups, key = { it.dateLabel }) { group ->
                     Column {
-                        // 日期标题
                         Text(
                             text = group.dateLabel,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                         )
-                        // 每行3个方形缩略图
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                             maxItemsInEachRow = 3
                         ) {
                             group.items.forEach { item ->
+                                val globalIndex = allMediaItems.indexOf(item)
                                 Box(
                                     modifier = Modifier
                                         .width(((LocalContext.current.resources.displayMetrics.widthPixels / LocalContext.current.resources.displayMetrics.density - 16) / 3).dp)
                                         .aspectRatio(1f)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .clickable { onMediaPreviewClick(item.noteId, item.indexInNote) }
+                                        .clickable { onAllMediaPreviewClick(globalIndex.coerceAtLeast(0)) }
                                 ) {
                                     AsyncImage(
                                         model = File(item.attachment.filePath),

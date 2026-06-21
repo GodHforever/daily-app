@@ -215,13 +215,18 @@ fun ThumbnailGrid(
  * 标签气泡
  */
 @Composable
-fun TagChip(text: String, modifier: Modifier = Modifier) {
+fun TagChip(
+    text: String,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
     Box(
         modifier = modifier
             .background(
                 MaterialTheme.colorScheme.secondaryContainer,
                 RoundedCornerShape(16.dp)
             )
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
             .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
         Text(

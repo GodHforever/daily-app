@@ -80,7 +80,8 @@ fun MementoNavHost() {
             composable(Screen.All.route) {
                 AllScreen(
                     onNoteClick = { navController.navigate(Screen.Detail.createRoute(it)) },
-                    onMediaPreviewClick = { noteId, index -> navController.navigate(Screen.MediaPreview.createRoute(noteId, index)) }
+                    onMediaPreviewClick = { noteId, index -> navController.navigate(Screen.MediaPreview.createRoute(noteId, index)) },
+                    onAllMediaPreviewClick = { globalIndex -> navController.navigate(Screen.AllMediaPreview.createRoute(globalIndex)) }
                 )
             }
 
@@ -93,7 +94,8 @@ fun MementoNavHost() {
                     noteId = noteId,
                     onBack = { navController.popBackStack() },
                     onEdit = { id -> navController.navigate(Screen.Edit.createRoute(id)) },
-                    onMediaPreview = { id, index -> navController.navigate(Screen.MediaPreview.createRoute(id, index)) }
+                    onMediaPreview = { id, index -> navController.navigate(Screen.MediaPreview.createRoute(id, index)) },
+                    onTagClick = { tagId, tagName -> navController.navigate(Screen.TagNotes.createRoute(tagId, tagName)) }
                 )
             }
 
@@ -174,6 +176,45 @@ fun MementoNavHost() {
                     onBack = { navController.popBackStack() },
                     onThumbnailClick = { noteId, index -> navController.navigate(Screen.MediaPreview.createRoute(noteId, index)) }
                 )
+            }
+
+            // 全部媒体预览页（跨笔记浏览）
+            composable(
+                route = Screen.AllMediaPreview.route,
+                arguments = listOf(navArgument("globalIndex") { type = NavType.IntType })
+            ) { backStackEntry ->
+                val globalIndex = backStackEntry.arguments?.getInt("globalIndex") ?: 0
+                val context = LocalContext.current
+                var previewItems by remember { mutableStateOf<List<com.memento.app.ui.components.MediaPreviewItem>>(emptyList()) }
+                LaunchedEffect(Unit) {
+                    val db = MementoDatabase.getInstance(context.applicationContext)
+                    val repo = NoteRepositoryImpl(db.noteDao())
+                    repo.getAllNotesWithDetails().collect { notes ->
+                        val filtered = notes.filter { it.attachments.isNotEmpty() }
+                        val grouped = filtered
+                            .groupBy { com.memento.app.util.TimeUtils.formatShortDate(it.note.createdAt) }
+                            .flatMap { (_, notesOnDate) ->
+                                notesOnDate.sortedByDescending { it.note.createdAt }
+                            }
+                            .sortedByDescending { it.note.createdAt }
+                        previewItems = grouped.flatMap { nwd ->
+                            nwd.attachments.sortedBy { it.sortOrder }.map { attachment ->
+                                com.memento.app.ui.components.MediaPreviewItem(
+                                    attachment = attachment,
+                                    noteContent = nwd.note.content,
+                                    noteDate = com.memento.app.util.TimeUtils.formatShortDate(nwd.note.createdAt)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (previewItems.isNotEmpty()) {
+                    com.memento.app.ui.components.FullMediaPreviewScreen(
+                        items = previewItems,
+                        initialIndex = globalIndex,
+                        onDismiss = { navController.popBackStack() }
+                    )
+                }
             }
         }
     }

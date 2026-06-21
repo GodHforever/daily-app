@@ -4,7 +4,10 @@ import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +21,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -40,20 +47,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.memento.app.util.TimeUtils
 import java.io.File
 import java.util.Calendar
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun EditScreen(
     noteId: Long?,
@@ -163,31 +180,19 @@ fun EditScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 附件区域
-            Text("附件 (${state.attachments.size})", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            // 附件区域 - 支持长按拖动排序
+            Text(
+                "附件 (${state.attachments.size})" + if (state.attachments.size > 1) "  长按拖动排序" else "",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
             Spacer(modifier = Modifier.height(4.dp))
 
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                state.attachments.forEachIndexed { index, item ->
-                    val model: Any? = if (item.isNew) item.uri else item.filePath?.let { File(it) }
-                    Box {
-                        AsyncImage(
-                            model = model,
-                            contentDescription = null,
-                            modifier = Modifier.size(80.dp)
-                        )
-                        IconButton(
-                            onClick = { viewModel.removeAttachment(index) },
-                            modifier = Modifier.align(Alignment.TopEnd).size(20.dp)
-                        ) {
-                            Icon(Icons.Default.Close, "删除", tint = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
+            DraggableAttachmentRow(
+                attachments = state.attachments,
+                onMove = { from, to -> viewModel.moveAttachment(from, to) },
+                onRemove = { index -> viewModel.removeAttachment(index) }
+            )
 
             OutlinedButton(
                 onClick = { mediaPickerLauncher.launch("*/*") },
@@ -263,6 +268,102 @@ fun EditScreen(
             }
 
             Spacer(modifier = Modifier.height(32.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DraggableAttachmentRow(
+    attachments: List<AttachmentItem>,
+    onMove: (Int, Int) -> Unit,
+    onRemove: (Int) -> Unit
+) {
+    if (attachments.isEmpty()) return
+
+    var draggedIndex by remember { mutableIntStateOf(-1) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    val isDragging = draggedIndex >= 0
+    val density = LocalDensity.current
+    val itemSizePx = with(density) { 88.dp.toPx() } // 80dp item + 8dp spacing
+
+    LazyRow(
+        state = rememberLazyListState(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        userScrollEnabled = !isDragging,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        itemsIndexed(
+            items = attachments,
+            key = { _, item -> if (item.isNew) "new_${item.uri}" else "old_${item.id}" }
+        ) { index, item ->
+            val currentIndex by rememberUpdatedState(index)
+            val model: Any? = if (item.isNew) item.uri else item.filePath?.let { File(it) }
+            val isItemDragged = draggedIndex == index
+
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .zIndex(if (isItemDragged) 1f else 0f)
+                    .graphicsLayer {
+                        if (isItemDragged) {
+                            translationX = dragOffset
+                            scaleX = 1.1f
+                            scaleY = 1.1f
+                            shadowElevation = 8f
+                        }
+                    }
+                    .then(
+                        if (isItemDragged)
+                            Modifier.shadow(8.dp, RoundedCornerShape(8.dp))
+                        else Modifier
+                    )
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .animateItemPlacement()
+                    .pointerInput(if (item.isNew) item.uri else item.id) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                draggedIndex = currentIndex
+                                dragOffset = 0f
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffset += dragAmount.x
+                                val steps = (dragOffset / itemSizePx).roundToInt()
+                                if (steps != 0) {
+                                    val target = (draggedIndex + steps)
+                                        .coerceIn(0, attachments.size - 1)
+                                    if (target != draggedIndex) {
+                                        onMove(draggedIndex, target)
+                                        dragOffset -= steps * itemSizePx
+                                        draggedIndex = target
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                draggedIndex = -1
+                                dragOffset = 0f
+                            },
+                            onDragCancel = {
+                                draggedIndex = -1
+                                dragOffset = 0f
+                            }
+                        )
+                    }
+            ) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { onRemove(currentIndex) },
+                    modifier = Modifier.align(Alignment.TopEnd).size(20.dp)
+                ) {
+                    Icon(Icons.Default.Close, "删除", tint = MaterialTheme.colorScheme.error)
+                }
+            }
         }
     }
 }

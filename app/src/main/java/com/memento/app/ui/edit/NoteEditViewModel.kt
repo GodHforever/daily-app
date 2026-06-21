@@ -137,6 +137,15 @@ class NoteEditViewModel(
         }
     }
 
+    fun moveAttachment(from: Int, to: Int) {
+        val list = _uiState.value.attachments.toMutableList()
+        if (from in list.indices && to in list.indices && from != to) {
+            val item = list.removeAt(from)
+            list.add(to, item)
+            _uiState.value = _uiState.value.copy(attachments = list)
+        }
+    }
+
     fun toggleTag(tag: Tag) {
         val current = _uiState.value.selectedTags
         _uiState.value = if (current.any { it.id == tag.id }) {
